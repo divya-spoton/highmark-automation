@@ -29,17 +29,36 @@ export interface HighmarkExtractedData {
   raw_text: string;
 }
 
-function getSection(text: string, section: string, nextSection: string): string {
-  const afterSection = text.split(section);
-  if (afterSection.length < 2) {
-    throw new Error(`[highmarkParser] Section "${section}" not found in PDF text — Highmark's report format may have changed`);
+type Marker = string | string[];
+
+/** Earliest occurrence of any marker in `text` (so old/new layouts both work). */
+function findEarliest(text: string, markers: string[]): { index: number; marker: string } | null {
+  let best: { index: number; marker: string } | null = null;
+  for (const marker of markers) {
+    const index = text.indexOf(marker);
+    if (index !== -1 && (!best || index < best.index)) best = { index, marker };
   }
-  const remainder = afterSection[1];
-  const beforeNext = remainder.split(nextSection);
-  if (beforeNext.length < 2) {
-    throw new Error(`[highmarkParser] Section "${nextSection}" not found after "${section}" — Highmark's report format may have changed`);
+  return best;
+}
+
+// Highmark has shipped more than one layout (e.g. the score heading is
+// "CRIF HM Score(S):" in older reports and "CRIF SCORE(S):" in newer ones),
+// so section boundaries accept a list of alternatives. The old marker stays
+// first/valid — new ones are only additions.
+function getSection(text: string, section: Marker, nextSection: Marker): string {
+  const sections = Array.isArray(section) ? section : [section];
+  const nexts = Array.isArray(nextSection) ? nextSection : [nextSection];
+
+  const start = findEarliest(text, sections);
+  if (!start) {
+    throw new Error(`[highmarkParser] Section ${JSON.stringify(sections)} not found in PDF text — Highmark's report format may have changed`);
   }
-  return beforeNext[0];
+  const remainder = text.slice(start.index + start.marker.length);
+  const end = findEarliest(remainder, nexts);
+  if (!end) {
+    throw new Error(`[highmarkParser] Section ${JSON.stringify(nexts)} not found after "${start.marker}" — Highmark's report format may have changed`);
+  }
+  return remainder.slice(0, end.index);
 }
 
 // Sentinel used to mark where the per-page Disclaimer/footer boilerplate
@@ -119,11 +138,14 @@ function getPerformanceAttributes(text: string): Record<string, string> {
   return attributes;
 }
 
+// Old layout: "CRIF HM Score(S):"  |  New layout: "CRIF SCORE(S):"
+const SCORE_HEADINGS = ["CRIF HM Score(S)", "CRIF SCORE(S):"];
+
 function getScore(text: string): HighmarkScore {
   // "Verification" (not "Score Trend") because it's present in BOTH the
   // scored and no-score report layouts — "Score Trend" only exists when
   // there's an actual score
-  const section = getSection(text, "CRIF HM Score(S):", "Verification");
+  const section = getSection(text, SCORE_HEADINGS, "Verification");
 
   // The real extracted text has tab/space gaps in BOTH places the old
   // regex assumed zero gap: between the score-name's version number and
@@ -143,7 +165,7 @@ function getScore(text: string): HighmarkScore {
 }
 
 function getClientDetails(text: string): HighmarkClientDetails {
-  const section = getSection(text, "Inquiry Input Information", "CRIF HM Score(S)");
+  const section = getSection(text, "Inquiry Input Information", SCORE_HEADINGS);
   const lines = section.split("\n").map((l) => l.trim()).filter(Boolean);
 
   const data: HighmarkClientDetails = {};
